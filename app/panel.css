@@ -354,3 +354,4 @@ body { padding-bottom: 58px !important; }
 .assist-moves .gg { grid-column: span 3; grid-row: 1 / span 2; height: 28px; line-height: 28px; font-size: 13px; }
 .assist-moves .lb { display: none; }
 .assist-report { width: 24px; height: 24px; font-size: 14px; line-height: 24px; top: -30px; }
+.assist-note[hidden] { display: none; } /* the box only opens from the red button */
