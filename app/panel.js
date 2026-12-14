@@ -462,7 +462,8 @@ function renderMoves() {
     || Number(known.has(b)) - Number(known.has(a))
     || (odds.get(b) ?? 0) - (odds.get(a) ?? 0));
 
-  row.innerHTML = `<span class="lb">${esc(them.speciesName)}</span>` + ids.map((id) => {
+  row.title = `${them.speciesName}'s possible moves`;
+  row.innerHTML = ids.map((id) => {
     const move = dex.move(id);
     const e = fresh ? threat.theirs.get(id) : null;
     const dmg = !e ? '' : e.hi === 0 ? '—' : e.lo === e.hi ? `${e.hi}%` : `${e.lo}–${e.hi}%`;
@@ -472,11 +473,11 @@ function renderMoves() {
     const color = TYPE_COLOR[String(move?.type ?? '').toUpperCase()] ?? '#98a3b3';
     return `<button type="button" class="mv ${state}" style="--t:${color}" data-kind="move" data-id="${esc(id)}"
         title="${esc(`${move?.name ?? id} · ${move?.type?.toLowerCase() ?? ''}${sure ? '' : ` · ${Math.round((odds.get(id) ?? 0) * 100)}% likely`}`)}">`
-      + `<span class="mn">${esc(move?.name ?? id)}</span>`
+      + `<span class="mn">${esc(move?.name ?? id)}</span><span class="mi">`
       + (dmg ? `<span class="md">${dmg}</span>` : '')
       + (ko ? `<span class="ko">${ko}</span>` : '')
       + (sure ? '' : `<span class="ml">${Math.round((odds.get(id) ?? 0) * 100)}%</span>`)
-      + `</button>`;
+      + `</span></button>`;
   }).join('');
   fitBody();
 }

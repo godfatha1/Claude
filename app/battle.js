@@ -66,6 +66,11 @@ export class TrackedMon {
     // Cleared when the turn ends or they switch.
     this.nextMove = null;
 
+    // Transformed (Ditto's Imposter): the Pokémon it copied, and for our own
+    // side the copied moves exactly as the request lists them.
+    this.transformedInto = null;
+    this.transformMoves = null;
+
     // Set when turn order proves it must be holding a Choice Scarf.
     this.scarfProven = false;
     // Move ids the last Choice lock rules out.
@@ -151,6 +156,11 @@ export class TrackedMon {
    * move turns up in the role, summed over the roles it could be.
    */
   moveOdds() {
+    // Transformed: it has exactly the copied moves.
+    if (this.transformedInto) {
+      const copied = this.transformMoves ?? [...this.transformedInto.revealedMoves.keys()];
+      return new Map(copied.map((m) => [m, 1]));
+    }
     const out = new Map();
     const known = new Set(this.revealedMoves.keys());
     for (const id of known) out.set(id, 1);
@@ -290,11 +300,11 @@ export class TrackedMon {
   }
 
   /** Speed if it's running the usual spread. Exact, not estimated. */
-  get normalSpeed() { return this.data?.sp?.[1] ?? null; }
+  get normalSpeed() { return this.transformedInto ? this.transformedInto.normalSpeed : (this.data?.sp?.[1] ?? null); }
   /** Speed for the Trick Room and Gyro Ball sets, which zero it on purpose. */
-  get minSpeed() { return this.data?.sp?.[0] ?? null; }
+  get minSpeed() { return this.transformedInto ? this.transformedInto.minSpeed : (this.data?.sp?.[0] ?? null); }
   /** The fastest this species can move in this format, Choice Scarf included. */
-  get maxSpeed() { return this.data?.sp?.[2] ?? null; }
+  get maxSpeed() { return this.transformedInto ? this.transformedInto.maxSpeed : (this.data?.sp?.[2] ?? null); }
 
   /** Apply the current boost stage, paralysis and a proven Scarf to a base value. */
   applySpeedModifiers(speed) {
@@ -512,6 +522,10 @@ const ENGINE_VOLATILE_ALIASES = {
   clamp: 'PARTIALLYTRAPPED',
 };
 
+/** Two-turn moves: the user spends a turn charging (or in the air, underground...). */
+const CHARGE_MOVES = new Set(['meteorbeam', 'solarbeam', 'solarblade', 'skyattack', 'fly', 'dig', 'dive', 'bounce',
+  'phantomforce', 'shadowforce', 'geomancy', 'electroshot', 'freezeshock', 'iceburn', 'razorwind', 'skullbash', 'skydrop']);
+
 /** How long these last, in turns, from when they start. */
 const VOLATILE_LENGTH = { encore: 3, taunt: 3, confusion: 2, yawn: 1, slowstart: 5, lockedmove: 2 };
 
@@ -697,9 +711,16 @@ export class Battle {
       case '-mustrecharge': return this.onMustRecharge(args);
       case '-activate': return this.onActivate(args) || revealed;
       case '-transform': {
-        // Ditto and friends: from here its moves are the target's, not its own.
+        // Ditto (Imposter) and friends become a copy of the target: its moves,
+        // types, ability, stats except HP, and boosts. Recorded so the engine,
+        // the moves row and the speed check all use the copy, not plain Ditto.
         const { mon } = this.resolve(args[0]);
-        if (mon) mon.volatiles.add('transform');
+        const target = this.resolve(args[1]).mon;
+        if (mon) {
+          mon.volatiles.add('transform');
+          mon.transformedInto = target && target !== mon ? target : null;
+          if (mon.transformedInto) mon.boosts = { ...mon.transformedInto.boosts };
+        }
         return true;
       }
       case 'cant': return this.onCant(args);
@@ -886,6 +907,8 @@ export class Battle {
     mon.choiceLockedTo = null;
     mon.lastMove = null;
     mon.requestDisabled.clear();
+    mon.transformedInto = null; // switching out ends a Transform
+    mon.transformMoves = null;
     side.lastAction = 'switch';
     side.trapped = false;
     side.forceSwitch = false;
@@ -1026,6 +1049,11 @@ export class Battle {
 
     mon.lastMove = id;
     if (side) side.lastAction = id;
+    // A two-turn move firing (turn two, or turn one with Power Herb or in the
+    // right weather) ends the charge. The "[still]" line is the charging half;
+    // anything else is the hit. Left in, the engine thought it was still
+    // charging and locked into the move again.
+    if (CHARGE_MOVES.has(id) && !rest.includes('[still]')) mon.volatiles.delete(id);
     mon.volatiles.delete('mustrecharge'); // it moved, so it isn't recharging
     if (id === 'rest') { mon.restTurns = 2; mon.sleepTurns = 0; }
     // Sleep Talk is a turn spent asleep too.
@@ -1519,6 +1547,7 @@ export class Battle {
     if (active && mon) {
       const listed = active.moves ?? [];
       const usable = new Set(listed.filter((m) => !m.disabled).map((m) => m.id ?? toId(m.move)));
+      if (mon.volatiles.has('transform')) mon.transformMoves = listed.map((m) => m.id ?? toId(m.move));
       mon.requestDisabled = new Set([...mon.revealedMoves.keys()].filter((id) => !usable.has(id)));
       for (const m of listed) {
         const id = m.id ?? toId(m.move);

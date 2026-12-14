@@ -3,7 +3,7 @@
 Kept current so work can resume after a context reset without re-deriving
 anything. If you're picking this up cold, read this file then `docs/research.md`.
 
-**Version:** 0.8.0
+**Version:** 0.8.1
 **Branch:** `claude/pokemon-showdown-assistant-3xna06`
 **Last updated:** 2026-10-30
 **Dashboard:** https://claude.ai/artifact/8pWEDEB4TewZaaZkbYvaAz
@@ -291,6 +291,19 @@ server can fetch them.
 `scripts/review_game.mjs` replays saved games through the current advisor:
 for each call, what it said then, what you clicked, what it says now. That's
 the loop for improving the advice on real games.
+
+## 0.8.1 fixes
+
+- **Two-turn moves** (Meteor Beam, Solar Beam, Fly, Dig, Phantom Force...):
+  the charge was never cleared when the move hit, so the engine thought it
+  was still charging, and with Power Herb (fires the same turn) locked in
+  twice. Now cleared on the move line without `[still]`.
+- **Ditto (Imposter):** `-transform` now records what it copied. Its engine
+  entry becomes the copy (types, ability, stats except HP, moves at 5 PP),
+  its moves row shows the copied moves, its Speed is the copy's. Before, it
+  was plain Ditto with only Transform.
+- **Compact panel:** smaller type throughout; their moves in a 2-row x
+  3-column grid of two-line chips, more columns to the right if needed.
 
 ## The fix list (from 0.8.0)
 

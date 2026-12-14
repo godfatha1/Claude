@@ -330,6 +330,38 @@ const out = await page.evaluate(async () => {
     };
   }
 
+  // ---- 21. Two-turn moves: charging, then firing; and Power Herb firing at once.
+  {
+    const herb = fresh();
+    for (const l of ['|move|p1a: Great Tusk|Meteor Beam||[still]', '|-prepare|p1a: Great Tusk|Meteor Beam',
+      '|-boost|p1a: Great Tusk|spa|1', '|-enditem|p1a: Great Tusk|Power Herb', '|move|p1a: Great Tusk|Meteor Beam|p2a: Grimmsnarl',
+      '|-damage|p2a: Grimmsnarl|40/100', '|turn|2']) herb.handle(l);
+    const solar = fresh();
+    solar.handle('|move|p1a: Great Tusk|Solar Beam||[still]');
+    solar.handle('|-prepare|p1a: Great Tusk|Solar Beam');
+    const charging = worlds(solar)[0].ours.volatiles.includes('SOLARBEAM');
+    solar.handle('|turn|2');
+    solar.handle('|move|p1a: Great Tusk|Solar Beam|p2a: Grimmsnarl');
+    res.charge = { herb: worlds(herb)[0].ours.volatiles, charging, fired: worlds(solar)[0].ours.volatiles };
+  }
+
+  // ---- 22. Ditto transforms on the way in: it's a copy of us, not plain Ditto.
+  {
+    const b = fresh();
+    for (const m of ['headlongrush', 'closecombat', 'rapidspin', 'icespinner']) b.us.active.revealedMoves.set(m, 0);
+    b.handle('|switch|p2a: Ditto|Ditto, L95|100/100');
+    b.handle('|-transform|p2a: Ditto|p1a: Great Tusk|[from] ability: Imposter');
+    const w = worlds(b)[0];
+    const ditto = w.theirs.pokemon[w.theirs.active], tusk = w.ours.pokemon[w.ours.active];
+    const d = engine.damage(w);
+    res.ditto = {
+      moves: ditto.moves, types: ditto.types, sameStats: ditto.stats.slice(1).join() === tusk.stats.slice(1).join(),
+      ownHp: ditto.maxhp !== tusk.maxhp, odds: [...b.them.active.moveOdds().keys()],
+      speed: b.them.active.normalSpeed === b.us.active.normalSpeed,
+      hits: d.theirs.filter((m) => m.max > 0).map((m) => m.id),
+    };
+  }
+
   // ---- 16. Statuses, in Showdown's own spelling, on both sides and the bench.
   {
     const b = fresh();
@@ -515,6 +547,16 @@ check('…and outspeeding that turn isn\'t read as a Scarf', fm.scarf === false)
 check('…and the engine is told which forme', fm.engineId === 'eiscuenoice', fm.engineId);
 check('Terapagos-Terastal has Tera Shell, not Tera Shift', fm.teraAbility === 'Tera Shell' && fm.search === true,
   JSON.stringify(fm));
+
+const ch = out.charge;
+check('Meteor Beam with Power Herb fires the same turn and leaves no charge behind', !ch.herb.includes('METEORBEAM'), JSON.stringify(ch.herb));
+check('a two-turn move is charging after its first turn', ch.charging === true);
+check('…and done once it hits', !ch.fired.includes('SOLARBEAM'), JSON.stringify(ch.fired));
+const dt = out.ditto;
+check('a transformed Ditto has our moves, not Transform', dt.moves.includes('headlongrush') && !dt.moves.includes('transform'), dt.moves.join());
+check('…our types and stats, but its own HP', dt.types.join() === 'GROUND,FIGHTING' && dt.sameStats && dt.ownHp, JSON.stringify(dt));
+check('…its moves row and speed are the copy', dt.odds.includes('closecombat') && dt.speed, JSON.stringify(dt));
+check('…and its moves do damage in the calculator', dt.hits.length >= 2, dt.hits.join());
 
 const st = out.status;
 check('statuses are passed as Showdown spells them', st.sent.join() === 'tox,par,slp', st.sent.join());

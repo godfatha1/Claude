@@ -177,6 +177,26 @@ function sampleUnseen(dex, excludeIds, random) {
   };
 }
 
+/**
+ * A transformed active (Ditto's Imposter) is a copy of the Pokémon it faces:
+ * its types, ability, weight, stats except HP, and moves at 5 PP. Its own HP,
+ * level, item and status stay. Without this the engine saw plain Ditto, whose
+ * only move is Transform.
+ */
+function copyTransform(side, built, other) {
+  const mon = side.active;
+  if (!mon?.transformedInto) return;
+  const me = built.pokemon[built.active];
+  const target = other.pokemon[other.active];
+  if (!me || !target) return;
+  const moves = (mon.transformMoves ?? target.moves).slice(0, 4);
+  Object.assign(me, {
+    types: target.types, ability: target.ability, weight: target.weight,
+    stats: [me.stats[0], ...target.stats.slice(1)],
+    moves, pp: moves.map((m) => mon.pp.get(m) ?? 5), disabled: mon.disabledMoves(moves),
+  });
+}
+
 /** Field and hazards, which are the same in every sampled world. */
 function fieldFrom(battle) {
   const conditionsOf = (side) => ({
@@ -258,6 +278,8 @@ export function sampleWorlds(dex, battle, { count = 4, seed = null, teraNow = fa
 
     const ours = buildSide(battle.us);
     const theirs = buildSide(battle.them);
+    copyTransform(battle.us, ours, theirs);
+    copyTransform(battle.them, theirs, ours);
 
     // What's happening to each active right now — an Encore, a Substitute,
     // being trapped — is the same in every world, and the engine models all of
