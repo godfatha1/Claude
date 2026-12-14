@@ -3,7 +3,7 @@
 Kept current so work can resume after a context reset without re-deriving
 anything. If you're picking this up cold, read this file then `docs/research.md`.
 
-**Version:** 0.7.9
+**Version:** 0.8.0
 **Branch:** `claude/pokemon-showdown-assistant-3xna06`
 **Last updated:** 2026-10-30
 **Dashboard:** https://claude.ai/artifact/8pWEDEB4TewZaaZkbYvaAz
@@ -291,6 +291,20 @@ server can fetch them.
 `scripts/review_game.mjs` replays saved games through the current advisor:
 for each call, what it said then, what you clicked, what it says now. That's
 the loop for improving the advice on real games.
+
+## The fix list (from 0.8.0)
+
+A red **!** button sits above the panel. Tap it, type what's wrong or what
+should change, Send. The note is saved on the phone with the game as it stood:
+version, room, turn, both players, the call and its reason, the top options,
+the read on their Pokémon, our active, and the last 80 log lines. The full
+game is in the saved games under the same room.
+
+Notes are appended to `~/.local/share/randbats/feedback.jsonl` (outside the
+checkout). Listed at `/_assist/feedback`, raw at `/_assist/feedback.jsonl`.
+
+**At the laptop:** pull that file (and the games folder) off the phone, go
+through the notes one by one, fix them in a batch, then clear the file.
 
 ## Is the advice any good? (checked 2026-11-24)
 

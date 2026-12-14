@@ -297,3 +297,22 @@ body { padding-bottom: 58px !important; }
 .assist-moves .gg:disabled { background: transparent; color: #0ca30c; cursor: default; }
 @media (prefers-color-scheme: dark) { .assist-moves .gg { background: #5b8ef5; color: #0b1017; } }
 .assist-moves .gg:focus-visible { outline: 2px solid #2a5fd6; outline-offset: 2px; }
+
+/* --------------- red button: tell it what to fix ------------------------ */
+.assist-report {
+  all: unset; position: absolute; right: 10px; top: -36px; width: 28px; height: 28px; border-radius: 50%;
+  background: #d03b3b; color: #fff; font: 700 16px/28px system-ui, sans-serif; text-align: center;
+  cursor: pointer; box-shadow: 0 1px 6px rgba(0,0,0,.25); -webkit-tap-highlight-color: transparent;
+}
+.assist-report:focus-visible { outline: 2px solid #2a5fd6; outline-offset: 2px; }
+.assist-note { flex: none; padding: 8px 13px; border-bottom: 1px solid #e3e9f2; display: flex; flex-direction: column; gap: 6px; }
+@media (prefers-color-scheme: dark) { .assist-note { border-bottom-color: #232d3a; } }
+.assist-note textarea {
+  width: 100%; font: 14px system-ui, sans-serif; padding: 8px; border-radius: 6px; resize: vertical;
+  border: 1px solid #c2cdde; background: #fff; color: #111620;
+}
+@media (prefers-color-scheme: dark) { .assist-note textarea { background: #0f141b; color: #eef2f8; border-color: #374456; } }
+.assist-note .row { display: flex; gap: 8px; align-items: center; }
+.assist-note .hint { flex: 1; font-size: 11px; color: #8b97a8; }
+.assist-note button { font: 600 13px system-ui, sans-serif; padding: 6px 12px; border-radius: 6px; border: 1px solid #c2cdde; background: transparent; color: inherit; }
+.assist-note button[type=submit] { background: #d03b3b; border-color: #d03b3b; color: #fff; }

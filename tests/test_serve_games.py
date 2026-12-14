@@ -87,3 +87,27 @@ def test_bad_input_is_refused(server):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"{base}/_assist/games/{bad}", timeout=10)
     assert not any(games.glob("*/*.json")) if games.exists() else True
+
+
+# ------------------------------------------------- the fix list (red button)
+
+def test_a_fix_note_is_kept_with_the_game_state(server, tmp_path, monkeypatch):
+    base, _ = server
+    notes = tmp_path / "feedback.jsonl"
+    monkeypatch.setenv("RANDBATS_FEEDBACK", str(notes))
+    note = {"text": "it said Earthquake into a Flying type", "version": "0.8.0", "room": "battle-gen9randombattle-42",
+            "turn": 7, "us": "Me", "them": "Foe", "call": "Earthquake", "recent": ["|turn|7"]}
+    req = urllib.request.Request(f"{base}/_assist/feedback", data=json.dumps(note).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.status == 204
+    saved = [json.loads(l) for l in notes.read_text().splitlines()]
+    assert saved[0]["text"] == note["text"] and saved[0]["turn"] == 7 and saved[0]["saved"]
+    with urllib.request.urlopen(f"{base}/_assist/feedback", timeout=10) as r:
+        page = r.read().decode()
+    assert "Earthquake into a Flying type" in page and "Fix list (1)" in page
+    with urllib.request.urlopen(f"{base}/_assist/feedback.jsonl", timeout=10) as r:
+        assert json.loads(r.read().decode().splitlines()[0])["room"] == note["room"]
+    empty = urllib.request.Request(f"{base}/_assist/feedback", data=b'{"text": "  "}', method="POST")
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(empty, timeout=10)

@@ -71,6 +71,49 @@ GAME_ROOM = re.compile(r"battle-[a-z0-9-]+")
 GAME_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+def feedback_file() -> Path:
+    """Your notes from the panel's red button: one JSON object per line."""
+    return Path(os.environ.get("RANDBATS_FEEDBACK") or Path.home() / ".local/share/randbats/feedback.jsonl")
+
+
+def save_feedback(raw: bytes) -> tuple[int, str]:
+    try:
+        note = json.loads(raw)
+    except ValueError:
+        return 400, "not JSON"
+    if not isinstance(note, dict) or not str(note.get("text") or "").strip():
+        return 400, "no text"
+    note["saved"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    path = feedback_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(note, ensure_ascii=False) + "\n")
+    return 204, "saved"
+
+
+def feedback_page() -> bytes:
+    notes = []
+    try:
+        for line in feedback_file().read_text(encoding="utf-8").splitlines():
+            try:
+                notes.append(json.loads(line))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    rows = "".join(
+        f"<li><b>{html.escape(n.get('saved', ''))}</b> · v{html.escape(str(n.get('version') or '?'))} · "
+        f"turn {html.escape(str(n.get('turn') or '?'))} · {html.escape(str(n.get('us') or '?'))} vs "
+        f"{html.escape(str(n.get('them') or '?'))}<br>{html.escape(n.get('text', ''))}"
+        f"<br><small>panel said: {html.escape(str(n.get('call') or ''))}</small></li>"
+        for n in reversed(notes))
+    body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            "<title>Fix list</title><style>body{font:15px system-ui;margin:16px}li{margin:12px 0}</style>"
+            f"<h1>Fix list ({len(notes)})</h1><p>Kept in {html.escape(str(feedback_file()))}. "
+            f"<a href='{OURS}feedback.jsonl'>raw file</a></p><ol>{rows or '<li>none yet</li>'}</ol>")
+    return body.encode()
+
+
 def games_dir() -> Path:
     return Path(os.environ.get("RANDBATS_GAMES") or Path.home() / ".local/share/randbats/games")
 
@@ -424,6 +467,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith(OURS + "games"):
             self.games(method, path)
             return
+        if path.startswith(OURS + "feedback"):
+            self.feedback(method, path)
+            return
         if path.startswith(OURS):
             if method in ("GET", "HEAD"):
                 self.serve_ours(path)
@@ -431,6 +477,41 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(405, "not allowed here")
             return
         self.mirror(method)
+
+    def feedback(self, method: str, path: str) -> None:
+        """The fix list: notes you typed in the panel, each with the game as it stood."""
+        rest = path[len(OURS + "feedback"):]
+        if method == "POST" and rest == "":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > MAX_GAME_BYTES:
+                self.send_error(413, "too large or empty")
+                return
+            status, message = save_feedback(self.rfile.read(length))
+            if status == 204:
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_error(status, message)
+            return
+        if method not in ("GET", "HEAD") or rest not in ("", ".jsonl"):
+            self.send_error(404 if method in ("GET", "HEAD") else 405, "not here")
+            return
+        if rest == "":
+            body, kind = feedback_page(), "text/html; charset=utf-8"
+        else:
+            try:
+                body = feedback_file().read_bytes()
+            except OSError:
+                body = b""
+            kind = "application/x-ndjson; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if method == "GET":
+            self.wfile.write(body)
 
     def games(self, method: str, path: str) -> None:
         """Saving, listing and reading back recorded games."""

@@ -45,6 +45,15 @@ function watchTheConnection(onLine) {
 
 const PANEL = `
 <div class="assist" id="assist" data-open="false">
+  <button class="assist-report" id="assist-report" type="button" title="Something wrong? Tell me">!</button>
+  <form class="assist-note" id="assist-note" hidden>
+    <textarea id="assist-note-text" rows="3" placeholder="What's wrong, or what should change?"></textarea>
+    <div class="row">
+      <span class="hint" id="assist-note-hint">saved on the phone with the game as it is right now</span>
+      <button type="button" id="assist-note-cancel">Cancel</button>
+      <button type="submit" id="assist-note-send">Send</button>
+    </div>
+  </form>
   <div class="assist-chat" id="assist-chat" aria-live="polite">
     <div class="them" id="assist-chat-them"></div>
     <div class="all" id="assist-chat-all"></div>
@@ -98,6 +107,29 @@ let weArePlaying = false, ggSent = false;
 /** The game being recorded, and the version that recorded it. */
 let recorder = null, appVersion = null;
 const GAMES_ENDPOINT = new URL('../games/save', BASE).href;
+const FEEDBACK_ENDPOINT = new URL('../feedback', BASE).href;
+
+/**
+ * A note from the red button, with everything needed to see the problem
+ * later: where the game was, what the panel said, what it thought of their
+ * Pokémon, and the last stretch of the log. The full game is in the saved
+ * games under the same room.
+ */
+function feedbackSnapshot(text) {
+  const r = advisor?.lastResult;
+  return {
+    text, version: appVersion, page: location.pathname,
+    room, turn: battle?.turn ?? null, ended: battle?.ended ?? null,
+    us: battle?.us?.name ?? ourName, them: battle?.them?.name ?? null,
+    call: $('assist-call')?.textContent ?? '', why: $('assist-why')?.textContent ?? '',
+    budget, teraNow,
+    ours: battle?.us?.active ? { species: battle.us.active.speciesName, hp: Math.round(battle.us.active.hpPercent),
+      status: battle.us.active.status } : null,
+    theirs: battle ? readOpponent(battle) : null,
+    options: r?.actions?.slice(0, 10).map((a) => ({ c: a.choice, s: Math.round(a.share * 100) / 100, x: a.vetoed || undefined })) ?? null,
+    recent: battle?.log?.slice(-80) ?? [],
+  };
+}
 /** The Tera box: advice and damage as if we Tera this turn. */
 let teraNow = false;
 /** Chat for the strip above the bar: the opponent's lines, and everyone else's. */
@@ -570,6 +602,30 @@ async function start() {
     ggSent = sendGG();
     if (!ggSent) $('assist-gg').textContent = "couldn't send";
     else renderMoves();
+  });
+  // The red button: type what's wrong, saved with the game as it stands.
+  const note = $('assist-note');
+  $('assist-report').addEventListener('click', (e) => {
+    e.stopPropagation();
+    note.hidden = !note.hidden;
+    if (!note.hidden) { $('assist-note-hint').textContent = 'saved on the phone with the game as it is right now'; $('assist-note-text').focus(); }
+  });
+  $('assist-note-cancel').addEventListener('click', () => { note.hidden = true; });
+  note.addEventListener('click', (e) => e.stopPropagation());
+  note.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('assist-note-text').value.trim();
+    if (!text) return;
+    $('assist-note-send').disabled = true;
+    let ok = false;
+    try {
+      const res = await fetch(FEEDBACK_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(feedbackSnapshot(text)) });
+      ok = res.ok;
+    } catch { ok = false; }
+    $('assist-note-send').disabled = false;
+    if (ok) { $('assist-note-text').value = ''; note.hidden = true; }
+    else $('assist-note-hint').textContent = "couldn't save it, try again";
   });
   fitBody();
   window.addEventListener('resize', fitBody);
