@@ -5,8 +5,8 @@
 // we see the private feed that carries your team. Watching from outside only
 // ever showed what your opponent could see.
 //
-// It reads and never writes. The socket wrapper below passes everything
-// straight through and only looks at what comes back — it cannot send a move.
+// It reads, and only acts when you tap: tapping a recommendation clicks that
+// same button in the client for you, so the client's own Cancel still works.
 
 import { Dex } from './data.js';
 import { Battle } from './battle.js';
@@ -16,6 +16,7 @@ import { readOpponent, sampleWorlds } from './infer.js';
 import { renderOpponent, applyTap } from './opponent-ui.js';
 import { readChat, RivalMoves } from './chat.js';
 import { GameRecorder } from './recorder.js';
+import { DamageWatch } from './itemcheck.js';
 import { toId } from './data.js';
 
 const BASE = new URL('.', import.meta.url).href;
@@ -60,15 +61,19 @@ const PANEL = `
     <div class="move" id="assist-chat-move"></div>
   </div>
   <div class="assist-moves" id="assist-moves" aria-label="their possible moves"></div>
+  <div class="assist-barrow">
   <button class="assist-bar" id="assist-bar" type="button" aria-expanded="false">
     <span class="assist-dot" id="assist-dot"></span>
     <span class="assist-call" id="assist-call">starting up</span>
+    <span class="assist-spd" id="assist-spd"></span>
     <span class="assist-conf" id="assist-conf"></span>
     <svg class="assist-chev" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
   </button>
+  <button class="assist-play" id="assist-play" type="button" title="Play this in the game" hidden>&#9654;</button>
+  </div>
   <div class="assist-body" id="assist-body">
     <p class="assist-why" id="assist-why"></p>
     <ol class="assist-opts" id="assist-opts"></ol>
@@ -98,6 +103,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
 
 let dex = null, engine = null, advisor = null;
 let battle = null, ourName = null;
+/** Spots the item they're holding from the damage numbers. */
+let watch = null;
 // Deep from the start: it's what you'd pick anyway, and a turn has the time.
 let budget = 'deep', thinking = false, dirty = false;
 /** Damage both ways for the active pair, worked out each think, for the moves row. */
@@ -139,6 +146,7 @@ let chatThem = [], chatAll = [];
 let rivalMoves = new RivalMoves(), lastRivalMove = '';
 
 function setCall(text, tone = '') {
+  if (quiet) return;
   $('assist-call').textContent = text;
   $('assist-dot').className = `assist-dot ${tone}`;
 }
@@ -163,80 +171,160 @@ function findOurName() {
 // --------------------------------------------------------- reading battles
 
 /**
- * Feed one chunk of the client's traffic in.
- *
- * Showdown sends several lines at a time, prefixed with the room they belong
- * to. We follow one random battle at a time.
+ * Every battle room open at once gets its own game: its own battle, recording,
+ * chat and advice. The panel shows the one the client has on screen, and
+ * switches when you switch. Before, a second game took over the panel and the
+ * first one stopped being followed.
  */
+const games = new Map();
+/** The game on screen; its fields are loaded into the variables above. */
+let game = null;
+/** Reading a game that isn't on screen: update it, draw nothing. */
+let quiet = false;
 let room = null;
 
+function stash() {
+  if (!game) return;
+  Object.assign(game, { battle, recorder, chatThem, chatAll, rivalMoves, lastRivalMove,
+    threat, weArePlaying, ggSent, teraNow, watch });
+}
+function unstash(g) {
+  game = g;
+  room = g?.room ?? null;
+  ({ battle = null, recorder = null, chatThem = [], chatAll = [], rivalMoves = new RivalMoves(),
+    lastRivalMove = '', threat = null, weArePlaying = false, ggSent = false, teraNow = false,
+    watch = null } = g ?? {});
+}
+/** Run fn with g's state loaded, quietly if it's not the one on screen. */
+function withGame(g, fn) {
+  if (g === game) return fn();
+  const shown = game;
+  stash(); unstash(g); quiet = true;
+  try { return fn(); } finally { quiet = false; stash(); unstash(shown); }
+}
+
+/** The room the client has on screen, old client or new. */
+function clientRoom() {
+  return window.app?.curRoom?.id ?? window.PS?.room?.id ?? null;
+}
+
+/** Put a game on screen and draw it from scratch. */
+function focusGame(id) {
+  const g = games.get(id) ?? null;
+  if (g === game) return;
+  stash(); unstash(g);
+  $('assist-opts').innerHTML = '';
+  $('assist-dmg').innerHTML = '';
+  $('assist-why').textContent = '';
+  $('assist-conf').textContent = '';
+  $('assist-spd').textContent = '';
+  $('assist-play').hidden = true;
+  renderChat();
+  if (!battle) { setCall('ready — start a random battle'); renderMoves(); return; }
+  render();
+  if (battle.ended) showEnd();
+  else if (!battle.turn) setCall('reading the battle', 'warn');
+  else queueThink();
+}
+
+function startGame(id) {
+  const old = games.get(id);
+  if (old?.recorder && !old.recorder.record.final) old.recorder.save(); // left unfinished
+  games.set(id, {
+    room: id, battle: new Battle(dex),
+    recorder: new GameRecorder({ room: id, version: appVersion, endpoint: GAMES_ENDPOINT }),
+    chatThem: [], chatAll: [], rivalMoves: new RivalMoves(), lastRivalMove: '',
+    threat: null, weArePlaying: false, ggSent: false, teraNow: false, watch: new DamageWatch(dex),
+  });
+  ourName = ourName ?? findOurName();
+  if (old === game) game = null; // the old copy is gone; don't stash into it
+  // Show it unless you're looking at another game that's still going.
+  const onScreen = clientRoom();
+  if (!game || game.battle?.ended || onScreen === id || !games.has(onScreen)) {
+    focusGame(id);
+    setCall('reading the battle', 'warn');
+  }
+}
+
+/** You closed a battle room. */
+function closeGame(id) {
+  const g = games.get(id);
+  if (!g) return;
+  if (g.recorder && !g.recorder.record.final) { g.recorder.sync(g.battle, ourName); g.recorder.save(); }
+  games.delete(id);
+  if (g === game) {
+    game = null;
+    const next = games.get(clientRoom()) ?? [...games.values()].pop() ?? null;
+    unstash(null);
+    if (next) focusGame(next.room);
+    else focusGame(null);
+  }
+}
+
+/**
+ * Feed one chunk of the client's traffic in. Showdown sends several lines at
+ * a time, prefixed with the room they belong to; no prefix means the lobby.
+ */
 function handleChunk(chunk) {
   if (!dex) return;
-  let currentRoom = room;
-
+  let currentRoom = null;
   for (const raw of chunk.split('\n')) {
     if (raw.startsWith('>')) { currentRoom = raw.slice(1).trim(); continue; }
-    if (!raw) continue;
+    if (!raw || !currentRoom?.startsWith('battle-')) continue;
+    if (raw.startsWith('|init|battle')) { startGame(currentRoom); continue; }
+    if (raw.startsWith('|deinit')) { closeGame(currentRoom); continue; }
+    const g = games.get(currentRoom);
+    if (g) withGame(g, () => readLine(raw));
+  }
+}
 
-    // Start following a battle when one begins.
-    if (currentRoom?.startsWith('battle-') && raw.startsWith('|init|battle')) {
-      if (recorder && !recorder.record.final) recorder.save(); // a game left unfinished
-      room = currentRoom;
-      battle = new Battle(dex);
-      recorder = new GameRecorder({ room, version: appVersion, endpoint: GAMES_ENDPOINT });
-      ourName = ourName ?? findOurName();
-      chatThem = []; chatAll = [];
-      rivalMoves = new RivalMoves(); lastRivalMove = '';
-      threat = null; weArePlaying = false; ggSent = false;
-      renderChat();
-      setCall('reading the battle', 'warn');
-      continue;
+/** One line of the game whose state is loaded. */
+function readLine(raw) {
+  recorder?.line(raw);
+
+  // Read before the battle applies the line, so our HP before the hit is known.
+  const moved = rivalMoves.read(raw, battle);
+  if (moved) { lastRivalMove = moved; renderChat(); }
+  let struck = [];
+  try { struck = watch?.read(raw, battle, engine) ?? []; }
+  catch (err) { console.warn('[assist] item check:', err); }
+
+  const said = readChat(raw, { them: battle.them.name, us: ourName });
+  if (said) {
+    const list = said.kind === 'them' ? chatThem : chatAll;
+    list.push(said);
+    if (list.length > CHAT_KEEP) list.shift();
+    renderChat();
+  }
+
+  let changed = struck.length > 0;
+  try { changed = battle.handle(raw) || changed; }
+  catch (err) { console.warn('[assist] line:', raw, err); }
+
+  // The private feed names our side, which is the whole reason for being in
+  // the page rather than watching from outside.
+  if (raw.startsWith('|player|')) {
+    ourName = ourName ?? findOurName();
+    if (ourName) battle.setOurName(ourName);
+  }
+  if (raw.startsWith('|request|')) applyOwnTeam(raw);
+
+  if (changed) { render(); if (raw.startsWith('|turn|')) queueThink(); }
+
+  if (recorder) {
+    // Save as it goes, so a closed tab still leaves most of the game.
+    if (raw.startsWith('|turn|') && battle.turn - recorder.sentTurn >= 5) {
+      recorder.sentTurn = battle.turn;
+      recorder.sync(battle, ourName);
+      recorder.save();
     }
-    if (!battle || currentRoom !== room) continue;
-    recorder?.line(raw);
-
-    // Read before the battle applies the line, so our HP before the hit is known.
-    const moved = rivalMoves.read(raw, battle);
-    if (moved) { lastRivalMove = moved; renderChat(); }
-
-    const said = readChat(raw, { them: battle.them.name, us: ourName });
-    if (said) {
-      const list = said.kind === 'them' ? chatThem : chatAll;
-      list.push(said);
-      if (list.length > CHAT_KEEP) list.shift();
-      renderChat();
-    }
-
-    let changed = false;
-    try { changed = battle.handle(raw); }
-    catch (err) { console.warn('[assist] line:', raw, err); }
-
-    // The private feed names our side, which is the whole reason for being in
-    // the page rather than watching from outside.
-    if (raw.startsWith('|player|')) {
-      ourName = ourName ?? findOurName();
-      if (ourName) battle.setOurName(ourName);
-    }
-    if (raw.startsWith('|request|')) applyOwnTeam(raw);
-
-    if (changed) { render(); if (raw.startsWith('|turn|')) queueThink(); }
-
-    if (recorder) {
-      // Save as it goes, so a closed tab still leaves most of the game.
-      if (raw.startsWith('|turn|') && battle.turn - recorder.sentTurn >= 5) {
-        recorder.sentTurn = battle.turn;
-        recorder.sync(battle, ourName);
-        recorder.save();
-      }
-      // The final save waits a moment for the ladder's rating line.
-      if ((raw.startsWith('|win|') || raw === '|tie' || raw.startsWith('|tie|')) && !recorder.finishing) {
-        recorder.finishing = true;
-        const r = recorder;
-        setTimeout(() => { r.sync(battle, ourName); r.save({ final: true }); }, 4000);
-      }
+    // The final save waits a moment for the ladder's rating line.
+    if ((raw.startsWith('|win|') || raw === '|tie' || raw.startsWith('|tie|')) && !recorder.finishing) {
+      recorder.finishing = true;
+      const r = recorder, b = battle;
+      setTimeout(() => { r.sync(b, ourName); r.sets(b); r.save({ final: true }); }, 4000);
     }
   }
-  room = currentRoom?.startsWith('battle-') ? currentRoom : room;
 }
 
 /**
@@ -251,6 +339,8 @@ function applyOwnTeam(line) {
   catch { return; }
   if (!battle.applyRequest(request)) return;
   weArePlaying = true;
+  // Last turn's pick can't be played against this request; new advice brings it back.
+  if (!quiet) $('assist-play').hidden = true;
   if (request.side.name) ourName = request.side.name;
   if (!battle.us.canTera) teraNow = false;
   queueThink();
@@ -259,6 +349,7 @@ function applyOwnTeam(line) {
 // ------------------------------------------------------------- the advice
 
 function queueThink() {
+  if (quiet) return;
   if (thinking) { dirty = true; return; }
   think();
 }
@@ -267,6 +358,7 @@ function think() {
   if (!battle || !advisor) return;
   if (battle.ended) { showEnd(); return; }
   if (!battle.us.active || !battle.them.active) return;
+  if (battle.us.reviving) { showRevive(); return; }
   // Their Pokémon went down and ours didn't: nothing to decide until they
   // bring the next one in. The engine's only answer here would be "no move".
   if (battle.them.active.fainted && !battle.us.active.fainted) {
@@ -328,6 +420,7 @@ function label(choice, action = null) {
  * drawn again when it does.
  */
 function showEnd() {
+  if (quiet) return;
   let text = battle.winner ? `${battle.winner} won` : 'battle over';
   const mine = ourName ? battle.ratings[toId(ourName)] : null;
   if (mine) {
@@ -375,9 +468,11 @@ function showDamage() {
   const groups = [];
   for (let i = 0; i < pool.length; i += 4) groups.push(pool.slice(i, i + 4));
   const ours = new Map(), theirs = new Map();
-  const fold = (map, m, maxhp) => {
+  // Multi-hit moves come back per hit; show the whole move.
+  const fold = (map, m, maxhp, user) => {
     if (!m.id) return;
-    const lo = Math.floor(m.min / maxhp * 100), hi = Math.ceil(m.max / maxhp * 100);
+    const [few, many] = hitsOf(m.id, user);
+    const lo = Math.floor(m.min * few / maxhp * 100), hi = Math.ceil(m.max * many / maxhp * 100);
     const e = map.get(m.id) ?? { id: m.id, lo: Infinity, hi: 0 };
     e.lo = Math.min(e.lo, lo); e.hi = Math.max(e.hi, hi);
     map.set(m.id, e);
@@ -397,8 +492,8 @@ function showDamage() {
       let d;
       try { d = engine.damage(group ? withTheirMoves(w, group) : w); }
       catch (err) { console.warn('[assist] damage:', err.message); continue; }
-      for (const m of d.ours) fold(ours, m, d.theirMaxhp);
-      for (const m of d.theirs) fold(theirs, m, d.ourMaxhp);
+      for (const m of d.ours) fold(ours, m, d.theirMaxhp, w.ours.pokemon[w.ours.active]);
+      for (const m of d.theirs) fold(theirs, m, d.ourMaxhp, w.theirs.pokemon[w.theirs.active]);
     }
   }
   threat = { them, us, theirs, odds };
@@ -423,6 +518,25 @@ function showDamage() {
     <div class="hint">of max HP · their moves are in the row above the bar</div>`;
 }
 
+/** How many times a move hits: [fewest, most]. Single-hit moves are [1, 1]. */
+const TWO_HITS = new Set(['bonemerang', 'doublehit', 'doubleironbash', 'doublekick', 'dragondarts',
+  'dualchop', 'dualwingbeat', 'geargrind', 'tachyoncutter', 'twinbeam', 'twineedle']);
+const TWO_TO_FIVE = new Set(['armthrust', 'barrage', 'bonerush', 'bulletseed', 'cometpunch', 'doubleslap',
+  'furyattack', 'furyswipes', 'iciclespear', 'pinmissile', 'rockblast', 'scaleshot', 'spikecannon',
+  'tailslap', 'watershuriken']);
+function hitsOf(id, user) {
+  if (TWO_HITS.has(id)) return [2, 2];
+  // The engine works Triple Axel as three hits of 40: the same 120 total as 20+40+60.
+  if (id === 'surgingstrikes' || id === 'tripledive' || id === 'tripleaxel') return [3, 3];
+  if (id === 'populationbomb') return user?.item === 'loadeddice' ? [4, 10] : [6, 10];
+  if (TWO_TO_FIVE.has(id)) {
+    if (user?.ability === 'skilllink') return [5, 5];
+    if (user?.item === 'loadeddice') return [4, 5];
+    return [2, 5];
+  }
+  return [1, 1];
+}
+
 /** Type colours for the moves row, the games' own, softened by the CSS. */
 const TYPE_COLOR = {
   NORMAL: '#a8a77a', FIRE: '#ee8130', WATER: '#6390f0', ELECTRIC: '#f7d02c', GRASS: '#7ac74c',
@@ -441,6 +555,7 @@ const TYPE_COLOR = {
  * When the game's over, the row is the gg button instead.
  */
 function renderMoves() {
+  if (quiet) return;
   const row = $('assist-moves');
   if (!row) return;
   if (battle?.ended) {
@@ -457,7 +572,9 @@ function renderMoves() {
   const odds = fresh ? threat.odds : them.moveOdds();
   const known = new Set(them.revealedMoves.keys());
   const ourHp = Math.round(battle.us.active?.hpPercent ?? 100);
-  const ids = [...odds.keys()].sort((a, b) =>
+  // Moves it can't have don't need a chip.
+  const ids = [...odds.keys()].filter((id) => known.has(id) || them.nextMove === id
+      || (odds.get(id) ?? 0) >= 0.005).sort((a, b) =>
     Number(b === them.nextMove) - Number(a === them.nextMove)
     || Number(known.has(b)) - Number(known.has(a))
     || (odds.get(b) ?? 0) - (odds.get(a) ?? 0));
@@ -469,14 +586,18 @@ function renderMoves() {
     const dmg = !e ? '' : e.hi === 0 ? '—' : e.lo === e.hi ? `${e.hi}%` : `${e.lo}–${e.hi}%`;
     const ko = e && e.hi > 0 ? (e.lo >= ourHp ? 'KO' : e.hi >= ourHp ? 'KO?' : '') : '';
     const sure = known.has(id);
-    const state = them.nextMove === id ? 'next' : sure ? 'sure' : 'maybe';
+    const p = odds.get(id) ?? 0;
+    // Seen or tapped: its own colour. Not seen but every set has it: green
+    // outline instead of "100%". The rest show their odds.
+    const certain = !sure && p >= 0.995;
+    const state = `${them.nextMove === id ? 'next ' : ''}${sure ? 'sure' : certain ? 'certain' : 'maybe'}`;
     const color = TYPE_COLOR[String(move?.type ?? '').toUpperCase()] ?? '#98a3b3';
     return `<button type="button" class="mv ${state}" style="--t:${color}" data-kind="move" data-id="${esc(id)}"
-        title="${esc(`${move?.name ?? id} · ${move?.type?.toLowerCase() ?? ''}${sure ? '' : ` · ${Math.round((odds.get(id) ?? 0) * 100)}% likely`}`)}">`
+        title="${esc(`${move?.name ?? id} · ${move?.type?.toLowerCase() ?? ''}${sure ? ' · seen' : certain ? ' · every set has it' : ` · ${Math.round(p * 100)}% likely`}`)}">`
       + `<span class="mn">${esc(move?.name ?? id)}</span><span class="mi">`
       + (dmg ? `<span class="md">${dmg}</span>` : '')
       + (ko ? `<span class="ko">${ko}</span>` : '')
-      + (sure ? '' : `<span class="ml">${Math.round((odds.get(id) ?? 0) * 100)}%</span>`)
+      + (sure || certain ? '' : `<span class="ml">${Math.round(p * 100)}%</span>`)
       + `</span></button>`;
   }).join('');
   fitBody();
@@ -504,6 +625,7 @@ function searchFailed(error) {
 
 /** Above the bar: their chat, then everyone else's (and them leaving), then their last move. */
 function renderChat() {
+  if (quiet) return;
   const line = (m) => (m.who
     ? `<p class="${m.kind}"><b>${esc(m.who)}:</b> ${esc(m.text)}</p>`
     : `<p class="${m.kind}">${esc(m.text)}</p>`);
@@ -532,22 +654,168 @@ function renderTera() {
   $('assist-tera').checked = teraNow;
 }
 
+// ------------------------------------------------- who moves first
+
+const SPEED_MARK = { first: '1st', second: '2nd', tie: '1st?' };
+const SPEED_TEXT = {
+  first: 'you move first', second: 'they move first', tie: 'could go either way',
+};
+
+/**
+ * Who moves first if we pick this. Ours is exact (the request gives our
+ * stats); theirs is a range: the usual spread, a Trick Room set's zero Speed,
+ * and a Choice Scarf they might still be holding. Priority beats Speed;
+ * switches always go first, so they get no mark.
+ */
+function speedOf(choice) {
+  const us = battle?.us?.active, them = battle?.them?.active;
+  if (!us || !them || !choice || choice === 'No Move' || choice.startsWith('switch ')) return null;
+  const move = dex.move(moveIdOf(choice));
+  if (!move) return null;
+  let ours = move.priority;
+  const ability = toId(us.ability ?? '');
+  if (ability === 'prankster' && move.category === 'Status') ours += 1;
+  if (ability === 'galewings' && move.type === 'FLYING' && us.hpPercent >= 100) ours += 1;
+  if (ability === 'triage' && /drain|heal|roost|recover|synthesis|moonlight|morningsun|wish|rest|slackoff|softboiled|milkdrink|shoreup|strengthsap|drainingkiss|gigadrain|hornleech|paraboliccharge|leechlife|drainpunch|oblivionwing|bitterblade/.test(move.id)) ours += 3;
+  // Their likeliest priority, among moves they probably have.
+  let theirs = 0;
+  for (const [id, p] of them.moveOdds()) {
+    if (p < 0.25) continue;
+    const m = dex.move(id);
+    if (m?.basePower > 0 && m.priority > theirs) theirs = m.priority;
+  }
+  if (ours > 0 && ours > theirs) return 'first';
+  if (ours < 0) return 'second';
+  if (ours < theirs) return 'tie';
+
+  const spe = us.requestStats?.spe;
+  const range = them.speedRange();
+  if (!spe || !range) return null;
+  let mine = us.applySpeedModifiers(spe);
+  if (battle.us.conditions.tailwind) mine *= 2;
+  let lo = range.min, hi = range.max;
+  if (!them.hasScarf && !them.item && !them.itemKnownGone && (them.itemOdds().get('choicescarf') ?? 0) > 0.02) {
+    hi = Math.trunc(hi * 1.5);
+  }
+  if (battle.them.conditions.tailwind) { lo *= 2; hi *= 2; }
+  const tr = Boolean(battle.trickRoom);
+  if (mine > hi) return tr ? 'second' : 'first';
+  if (mine < lo) return tr ? 'first' : 'second';
+  return 'tie';
+}
+
+function speedBadge(el, choice) {
+  const order = speedOf(choice);
+  el.textContent = order ? SPEED_MARK[order] : '';
+  el.className = `assist-spd ${order ?? ''}`;
+  el.title = order ? SPEED_TEXT[order] : '';
+}
+
+// --------------------------------------------- playing it for you
+
+/** Can this option be clicked for you: a real move or a Pokémon you can see. */
+function canPlay(action) {
+  if (!action || action.unnamedSwitch || action.choice === 'No Move') return false;
+  const req = battle?.us?.lastRequest;
+  return Boolean(req && !req.wait && !battle.ended);
+}
+
+/** The request's slot for a Pokémon, by any name the engine uses. */
+function teamIndex(req, name) {
+  const want = dex.get(name)?.id ?? toId(name);
+  return (req.side?.pokemon ?? []).findIndex((p) => {
+    const species = String(p.details ?? '').split(',')[0];
+    return (dex.get(species)?.id ?? toId(species)) === want || toId(species) === toId(name);
+  });
+}
+
+/**
+ * Click the client's own button for a choice: the same as tapping it
+ * yourself, so the client's Cancel still works. Returns why not, or ''.
+ */
+function play(choice) {
+  if (!battle || battle.ended || !room) return 'no game on';
+  const req = battle.us.lastRequest;
+  if (!req || req.wait) return 'not your turn';
+  const scope = document.getElementById(`room-${room}`) ?? document;
+  const click = (button) => {
+    if (!button) return "can't find that button";
+    if (button.disabled || button.classList.contains('disabled')) return "that button's greyed out";
+    button.click();
+    return '';
+  };
+  if (choice.startsWith('switch ')) {
+    const i = teamIndex(req, choice.slice(7));
+    if (i < 0) return "can't find that Pokémon";
+    return click(scope.querySelector(`button[name="chooseSwitch"][value="${i}"]`)
+      ?? scope.querySelector(`button[data-cmd="/switch ${i + 1}"]`));
+  }
+  const id = moveIdOf(choice);
+  const k = (req.active?.[0]?.moves ?? []).findIndex((m) => (m.id ?? toId(m.move)) === id);
+  if (k < 0) return "can't find that move";
+  const tera = isTeraChoice(choice);
+  const box = scope.querySelector('input[name="terastallize"], input[name="tera"]');
+  if (tera && !box) return "can't find the Tera box";
+  const flip = Boolean(box) && box.checked !== tera;
+  if (flip) box.click();
+  // The new client redraws its buttons after the Tera box changes.
+  setTimeout(() => {
+    const why = click(scope.querySelector(`button[name="chooseMove"][value="${k + 1}"]`)
+      ?? scope.querySelector(`button[data-cmd^="/move ${k + 1}"]`));
+    played(why);
+  }, flip ? 80 : 0);
+  return null; // reported by played()
+}
+
+function played(why) {
+  if (why === null) return;
+  if (why) { $('assist-conf').textContent = '✗'; $('assist-why').textContent = `couldn't play it: ${why}`; }
+  else { $('assist-conf').textContent = '✓ sent'; $('assist-play').hidden = true; }
+}
+
+// ------------------------------------------------- Revival Blessing
+
+/** Revival Blessing: the choice is a fainted teammate to bring back. */
+function showRevive() {
+  const req = battle.us.lastRequest;
+  const down = (req?.side?.pokemon ?? []).map((p, i) => ({ p, i }))
+    .filter(({ p }) => /fnt/.test(String(p.condition ?? '')));
+  setCall(down.length ? 'Bring one back' : 'nothing to bring back', 'live');
+  $('assist-conf').textContent = '';
+  $('assist-spd').textContent = '';
+  $('assist-play').hidden = true;
+  $('assist-why').textContent = 'Revival Blessing: tap who to revive at half HP';
+  $('assist-dmg').innerHTML = '';
+  $('assist-opts').innerHTML = down.map(({ p }) => {
+    const species = String(p.details ?? '').split(',')[0];
+    return `<li data-choice="${esc(`switch ${species}`)}" title="tap to play it"><span class="n">${esc(species)}</span></li>`;
+  }).join('');
+  renderMoves();
+}
+
 function show(result) {
+  if (quiet) return;
   const playable = result.actions.filter((a) => !a.vetoed);
   const best = playable[0] ?? result.actions[0];
   if (best) {
     setCall(label(best.choice, best), 'live');
     $('assist-conf').textContent = `${Math.round(best.share * 100)}%`;
     $('assist-why').textContent = advisor.explain(best, result, battle);
+    speedBadge($('assist-spd'), best.choice);
   }
+  const top = best && canPlay(best) ? best.choice : null;
+  $('assist-play').hidden = !top;
+  $('assist-play').dataset.choice = top ?? '';
   $('assist-cost').textContent =
     `${result.worlds} sets · ${(result.positions / 1000).toFixed(0)}k · ${result.elapsedMs}ms`;
 
   $('assist-opts').innerHTML = result.actions.map((action, i) => {
     const share = Math.round(action.share * 100);
     const swing = action.bestValue - action.worstValue;
-    return `<li class="${!action.vetoed && i === 0 ? 'top' : ''} ${action.vetoed ? 'out' : ''}">
-      <span class="n">${esc(label(action.choice, action))}</span>
+    const order = speedOf(action.choice);
+    return `<li class="${!action.vetoed && i === 0 ? 'top' : ''} ${action.vetoed ? 'out' : ''}"
+        ${canPlay(action) ? `data-choice="${esc(action.choice)}" title="tap to play it"` : ''}>
+      <span class="n">${esc(label(action.choice, action))}${order ? ` <i class="spd ${order}" title="${SPEED_TEXT[order]}">${SPEED_MARK[order]}</i>` : ''}</span>
       <span class="s">${share}%</span>
       <span class="b"><i style="width:${Math.max(1, share)}%"></i></span>
       ${action.vetoed ? `<span class="v">${esc(action.vetoed)}</span>`
@@ -558,6 +826,7 @@ function show(result) {
 }
 
 function render() {
+  if (quiet) return;
   if (!battle) return;
   renderTera();
   if (battle.ended) showEnd();
@@ -597,6 +866,23 @@ async function start() {
       }
     });
   }
+  // Tap a recommendation to play it: the button beside the bar, or any option.
+  $('assist-play').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const choice = e.currentTarget.dataset.choice;
+    if (choice) played(play(choice));
+  });
+  $('assist-opts').addEventListener('click', (e) => {
+    const li = e.target.closest?.('[data-choice]');
+    if (!li) return;
+    e.stopPropagation();
+    played(play(li.dataset.choice));
+  });
+  // Follow whichever battle the client has on screen.
+  setInterval(() => {
+    const id = clientRoom();
+    if (id && id !== room && games.has(id)) focusGame(id);
+  }, 500);
   // The gg button, once the game's over.
   $('assist-moves').addEventListener('click', (e) => {
     if (!e.target.closest('#assist-gg') || ggSent) return;
@@ -658,12 +944,21 @@ async function start() {
     dex = loadedDex;
     engine = loadedEngine;
     advisor = new Advisor(dex, engine);
+    // Sets from your own saved games that the published data doesn't have.
+    try {
+      const res = await fetch(new URL('../games/learned.json', BASE).href, { cache: 'no-store' });
+      if (res.ok) {
+        const n = dex.mergeLearned(await res.json());
+        if (n) console.info(`[assist] learned sets for ${n} species from your games`);
+      }
+    } catch { /* not on the phone server: nothing learned */ }
     // Which version this phone is running, so you can tell an update landed.
     fetch(new URL('../VERSION', BASE).href, { cache: 'no-store' })
       .then((r) => (r.ok ? r.text() : ''))
       .then((v) => { if (v.trim()) { appVersion = v.trim(); $('assist-ver').textContent = `v${appVersion}`; } })
       .catch(() => {});
-    window.__assist = { get battle() { return battle; }, dex, engine, advisor,
+    window.__assist = { get battle() { return battle; }, dex, engine, advisor, games,
+                        get room() { return room; }, focusGame, play,
                         get teraNow() { return teraNow; },
                         get chat() { return { them: chatThem, all: chatAll }; } };
     setCall('ready — start a random battle');

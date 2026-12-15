@@ -66,6 +66,57 @@ export class Dex {
     return null;
   }
 
+  /**
+   * Fold in sets seen in your own saved games (from serve.py). Anything the
+   * published data already covers is left alone; what it doesn't — a move,
+   * item or ability no set of that species has, or a whole combination none
+   * has — becomes one extra set, "Seen in your games", weighted by how often
+   * it turned up. Returns how many species gained one.
+   */
+  mergeLearned(learned) {
+    const LABEL = 'Seen in your games';
+    let added = 0;
+    for (const [name, sets] of Object.entries(learned?.species ?? {})) {
+      const found = this.get(name);
+      const entry = found && this.species[found.id];
+      if (!entry?.r || !Array.isArray(sets)) continue;
+      const roles = Object.entries(entry.r).filter(([n]) => n !== LABEL).map(([, r]) => r);
+      const covered = (x) => roles.some((r) => (x.moves ?? []).every((m) => r.m.includes(m))
+        && (!x.item || (r.i ?? []).includes(x.item))
+        && (!x.ability || (r.a ?? []).includes(x.ability))
+        && (!x.tera || !x.complete || !(r.t ?? []).length || r.t.includes(x.tera)));
+      const fresh = sets.filter((x) => x && !covered(x));
+      if (!fresh.length) continue;
+      const total = fresh.reduce((sum, x) => sum + (x.n || 1), 0);
+      const count = (pick) => {
+        const out = new Map();
+        for (const x of fresh) for (const v of pick(x)) if (v) out.set(v, (out.get(v) ?? 0) + (x.n || 1));
+        return out;
+      };
+      const share = (map) => [[...map.keys()], [...map.values()].map((c) => Math.min(1, c / total))];
+      const moves = count((x) => x.moves ?? []);
+      // Partial sightings leave slots open: fill them from its likeliest set, weakly.
+      const top = roles.slice().sort((a, b) => (b.W ?? 0) - (a.W ?? 0))[0];
+      for (const [k, m] of (top?.m ?? []).entries()) {
+        if (!moves.has(m)) moves.set(m, total * 0.5 * (top.mf ? top.mf[k] : 0.5));
+      }
+      const [m, mf] = share(moves);
+      const [i, iF] = share(count((x) => [x.item]));
+      const [a, af] = share(count((x) => [x.ability]));
+      const [t, tf] = share(count((x) => [x.tera]));
+      const norm = (fs) => { const s2 = fs.reduce((p, q) => p + q, 0); return s2 > 0 ? fs.map((f) => f / s2) : fs; };
+      entry.r[LABEL] = {
+        W: Math.min(0.3, 0.06 * total), m, mf,
+        i, if: i.length ? norm(iF) : undefined, a, af: a.length ? norm(af) : undefined,
+        t, tf: t.length ? norm(tf) : undefined,
+      };
+      for (const id of i) if (!(entry.I ?? []).includes(id)) entry.I = [...(entry.I ?? []), id];
+      for (const id of a) if (!(entry.A ?? []).includes(id)) entry.A = [...(entry.A ?? []), id];
+      added += 1;
+    }
+    return added;
+  }
+
   move(name) {
     const id = toId(name);
     const entry = this.moves[id];

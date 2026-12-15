@@ -3,9 +3,9 @@
 Kept current so work can resume after a context reset without re-deriving
 anything. If you're picking this up cold, read this file then `docs/research.md`.
 
-**Version:** 0.8.3
+**Version:** 0.8.4
 **Branch:** `claude/pokemon-showdown-assistant-3xna06`
-**Last updated:** 2026-10-30
+**Last updated:** 2026-12-15
 **Dashboard:** https://claude.ai/artifact/8pWEDEB4TewZaaZkbYvaAz
   (published private by default — needs sharing turned on from the page's Share menu
    to be reachable without a sign-in)
@@ -291,6 +291,59 @@ server can fetch them.
 `scripts/review_game.mjs` replays saved games through the current advisor:
 for each call, what it said then, what you clicked, what it says now. That's
 the loop for improving the advice on real games.
+
+## 0.8.4: the nine red-button notes
+
+Read from the worker link the phone writes to (the notes repo wasn't set up
+yet). Note 1 (box opening by itself) was 0.8.2. The rest:
+
+- **2. Their moves row:** seen or tapped moves are blue with a ✓; a move every
+  possible set has (100%) gets a green outline instead of "100%"; moves under
+  half a percent are dropped.
+- **3. Multi-hit totals:** the engine's damage is per hit, so the panel
+  multiplies: 2 for Double Kick-type moves, 3 for Triple Axel / Surging
+  Strikes / Triple Dive (the engine works Triple Axel as 3x40 = the real
+  20+40+60), 2–5 for Bullet Seed-type (5 with Skill Link, 4–5 with Loaded
+  Dice), 6–10 for Population Bomb. The search already counted hits.
+- **4. Two games at once:** one game per battle room (own battle, recording,
+  chat, advice). The panel shows the room the client has on screen
+  (`app.curRoom.id` / `PS.room.id`, polled every 0.5s) and only thinks for
+  that one; a new game doesn't take over one you're watching. `|deinit`
+  (room closed) drops it.
+- **5. Tap to play:** the green ▶ beside the bar, or any option in the list,
+  clicks the client's own button (old client `chooseMove`/`chooseSwitch` +
+  `terastallize` box; new client `data-cmd="/move N"` / `/switch N` + `tera`
+  box). Nothing new in serve.py's hook; the client's Cancel still works. The
+  button hides when a new request arrives until new advice is up.
+- **6. Items from damage** (`app/itemcheck.js`): when their move hits us
+  (exact HP) or ours hits them (percent), the same hit is worked out for every
+  item they could hold and any that can't explain it is struck off, with a
+  note. Skips crits, multi-hits, Substitute/Sash/Disguise, variable-power
+  moves and abilities the engine may not be told about. Never strikes the last
+  item standing. Struck items drop out of the odds, the sampled sets and the
+  readout (`ruledOutItems`).
+- **7. Learning sets:** at game end the record gets `sets` (ours exact from
+  the request; theirs only what was seen, taps left out). serve.py serves
+  `/_assist/games/learned.json` (older games: our team from the last request).
+  The panel loads it at start; anything the published data doesn't cover
+  becomes an extra set "Seen in your games" for that species (weight 0.06 per
+  sighting, up to 0.3).
+- **8. Who moves first:** a badge on the call and each option: green 1st,
+  red 2nd, yellow 1st? (could go either way). Ours is exact from the request
+  stats; theirs is a range (Trick Room sets, an unproven Scarf, Tailwind,
+  boosts, paralysis). Priority, Prankster, Gale Wings and Triage counted;
+  Trick Room flips it; switches get no badge.
+- **9. Revival Blessing:** the revived Pokémon is named without a slot letter
+  (`p2: Misdreavus`), and the tracker took that as the active, so the HP went
+  on the wrong one and the revived one stayed marked fainted (0 HP → engine
+  had only "No Move"). Now a ref without a slot letter finds that Pokémon by
+  name, HP above 0 clears fainted, and the request's condition sets it both
+  ways. During the pick the panel says "Bring one back" and lists the fainted
+  ones, tappable.
+
+Tests: `tests/js/check_fix_notes.mjs` (revive, items from damage, multi-hit,
+learned sets); `check_panel_in_page.mjs` adds tap-to-play and two games;
+`tests/test_serve_games.py` covers learned.json.
 
 ## 0.8.1 fixes
 

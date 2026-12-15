@@ -18,7 +18,7 @@ export class GameRecorder {
       kind: 'randbats-game', schema: 1, version, room,
       started: new Date().toISOString(), ended: null, final: false,
       us: null, them: null, winner: null, rating: null,
-      lines: [], advice: [], taps: [],
+      lines: [], advice: [], taps: [], sets: null,
     };
     this.sentTurn = 0;
   }
@@ -60,6 +60,25 @@ export class GameRecorder {
     const mine = ourName && battle.ratings ? battle.ratings[toId(ourName)] : null;
     if (mine) r.rating = { before: mine.before, after: mine.after, reason: mine.reason };
     if (battle.ended && !r.ended) r.ended = new Date().toISOString();
+  }
+
+  /**
+   * Every set seen this game, for learning sets the published data doesn't
+   * have. Ours are exact (the request lists them whole); theirs are what they
+   * showed: moves they used, an item or ability that was revealed, a Tera
+   * they used. Taps are left out — they're guesses, not sightings.
+   */
+  sets(battle) {
+    const side = (s, exact) => (s?.team ?? []).filter((m) => m.isKnown).map((m) => ({
+      species: m.id, level: m.level,
+      moves: [...m.revealedMoves].filter(([id, n]) => id !== 'struggle'
+        && (exact || (n > 0 && !m.confirmed.moves.has(id)))).map(([id]) => id).slice(0, 8),
+      item: (exact || !m.confirmed.item) && m.item ? toId(m.item) : null,
+      ability: (exact || !m.confirmed.ability) && m.ability ? toId(m.ability) : null,
+      tera: exact || m.terastallized ? (m.teraType ? toId(m.teraType) : null) : null,
+      complete: exact,
+    })).filter((x) => exact || x.moves.length || x.item || x.ability);
+    this.record.sets = { ours: side(battle.us, true), theirs: side(battle.them, false) };
   }
 
   /**

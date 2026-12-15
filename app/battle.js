@@ -77,6 +77,25 @@ export class TrackedMon {
     this.choiceLockedTo = null;
 
     this.timesSeenActive = 0;
+    // Items its damage numbers can't be explained by (see app/itemcheck.js),
+    // with the reason for each, for the panel.
+    this.ruledOutItems = new Map();
+  }
+
+  /**
+   * Strike an item off from what its damage showed. Never strikes the last
+   * one standing: if nothing would be left, the numbers are off somewhere
+   * else (a boost we missed) and ruling out the truth is worse than knowing
+   * nothing.
+   */
+  ruleOutItem(id, why = '') {
+    id = toId(id);
+    if (!id || this.item || this.ruledOutItems.has(id)) return false;
+    const pool = new Set(this.candidateRoles().flatMap((r) => r.i ?? []));
+    const left = [...pool].filter((i) => i !== id && !this.ruledOutItems.has(i));
+    if (pool.has(id) && !left.length) return false;
+    this.ruledOutItems.set(id, why);
+    return true;
   }
 
   get id() { return this.data?.id ?? toId(this.speciesName); }
@@ -142,6 +161,12 @@ export class TrackedMon {
       let w = role.W ?? 1 / roles.length;
       for (const m of known) w *= role.mf ? freq(role.m, role.mf, m) : 1;
       if (item) w *= freq(role.i, role.if, item);
+      else if (this.ruledOutItems.size && role.i?.length) {
+        // Its items' share that hasn't been ruled out by damage.
+        const share = role.i.reduce((sum, id, k) => sum
+          + (this.ruledOutItems.has(id) ? 0 : (role.if ? role.if[k] : 1 / role.i.length)), 0);
+        w *= Math.max(0.02, share);
+      }
       if (ability) w *= freq(role.a, role.af, ability);
       if (tera && role.t.length) w *= freq(role.t, role.tf, tera);
       return { role, w };
@@ -196,10 +221,17 @@ export class TrackedMon {
 
   optionOdds(key, freqKey) {
     const out = new Map();
+    const struck = key === 'i' ? this.ruledOutItems : null;
     for (const { role, p } of this.roleOdds()) {
       const ids = role[key] ?? [];
       const freqs = role[freqKey];
-      ids.forEach((id, i) => out.set(id, (out.get(id) ?? 0) + p * (freqs ? freqs[i] : 1 / ids.length)));
+      const f = (i) => (struck?.has(ids[i]) ? 0 : freqs ? freqs[i] : 1 / ids.length);
+      const total = ids.reduce((sum, _, i) => sum + f(i), 0);
+      // Everything in this set struck: keep its original odds rather than none.
+      const norm = total > 0 ? total : 1;
+      const g = total > 0 ? f : (i) => (freqs ? freqs[i] : 1 / ids.length);
+      const base = struck ? norm : 1;
+      ids.forEach((id, i) => out.set(id, (out.get(id) ?? 0) + p * g(i) / base));
     }
     return out;
   }
@@ -217,7 +249,9 @@ export class TrackedMon {
   /** Same for the item. */
   get assumedItem() {
     if (this.item || this.itemKnownGone) return null;
-    return onlyOne(this.candidateRoles().flatMap((r) => r.i));
+    const all = this.candidateRoles().flatMap((r) => r.i);
+    const left = all.filter((i) => !this.ruledOutItems.has(i));
+    return onlyOne(left.length ? left : all);
   }
 
   /** Mark the item, on your say-so. Tap the same one again to undo. */
@@ -361,7 +395,7 @@ export class TrackedMon {
 
     const item = this.item
       ?? (this.hasScarf ? 'choicescarf' : null)
-      ?? (role?.i?.[0] ?? this.data?.I?.[0] ?? '');
+      ?? (role?.i?.find((i) => !this.ruledOutItems.has(i)) ?? role?.i?.[0] ?? this.data?.I?.[0] ?? '');
     const ability = this.ability ?? role?.a?.[0] ?? this.data?.A?.[0] ?? '';
     const teraType = this.teraType ?? role?.t?.[0] ?? '';
 
@@ -471,7 +505,8 @@ class TrackedSide {
   /** Find a tracked Pokémon by the name the protocol uses for it. */
   find(speciesName) {
     const id = toId(speciesName);
-    return this.team.find((m) => toId(m.speciesName) === id || m.id === id) ?? null;
+    return this.team.find((m) => toId(m.speciesName) === id || m.id === id)
+      ?? this.team.find((m) => m.nickname && toId(m.nickname) === id) ?? null;
   }
 
   get aliveCount() {
@@ -816,12 +851,16 @@ export class Battle {
   /** `p1a: Great Tusk` -> { side, mon } */
   resolve(ref) {
     if (!ref) return { side: null, mon: null };
-    const match = /^(p[12])[a-c]?:\s*(.+)$/.exec(ref);
+    const match = /^(p[12])([a-c])?:\s*(.+)$/.exec(ref);
     if (!match) return { side: null, mon: null };
     const side = this.sides[match[1]];
-    // The nickname can differ from the species, so prefer the active slot and
-    // fall back to a name match.
-    return { side, mon: side.active ?? side.find(match[2]) };
+    // "p2a: Name" is whoever is in the slot; the nickname can differ from the
+    // species, so the slot wins.
+    if (match[2]) return { side, mon: side.active ?? side.find(match[3]) };
+    // "p2: Name" with no slot letter is a Pokemon off the field: Revival
+    // Blessing brings one back this way. Taking the active for it put the
+    // revived HP on the wrong Pokemon and left the revived one marked fainted.
+    return { side, mon: side.find(match[3]) };
   }
 
   sideOf(ref) {
@@ -886,6 +925,7 @@ export class Battle {
       mon = new TrackedMon(this.dex, speciesPart, level ? parseInt(level, 10) : null, gender);
       side.team.push(mon);
     }
+    if (nickname) mon.nickname = nickname;
     side.activeIndex = side.team.indexOf(mon);
     mon.timesSeenActive += 1;
     // A temporary forme ends on switching out; the details say what it is now.
@@ -1252,6 +1292,7 @@ export class Battle {
     if (!match) return;
     const current = parseInt(match[1], 10);
     const max = parseInt(match[2], 10);
+    if (current > 0) mon.fainted = false; // Revival Blessing
     if (max === 100) {
       // A spectator sees percentages, so this is accurate to about one percent.
       mon.hpPercent = current;
@@ -1539,8 +1580,13 @@ export class Battle {
         mon.hpIsExact = true;
         mon.hpPercent = (mon.hpExact / parseInt(hp[2], 10)) * 100;
       }
-      if (/fnt/.test(condition)) mon.fainted = true;
+      // Both ways: Revival Blessing brings one back.
+      mon.fainted = /fnt/.test(condition);
+      if (entry.stats) mon.requestStats = entry.stats;
     }
+    // Revival Blessing: the pick is a fainted teammate to bring back.
+    ours.reviving = Boolean(request.forceSwitch?.[0] && request.side.pokemon[0]?.reviving);
+    ours.lastRequest = request;
 
     const active = request.active?.[0];
     const mon = ours.active;

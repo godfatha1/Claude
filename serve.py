@@ -197,6 +197,78 @@ def save_game(raw: bytes) -> tuple[int, str]:
     return 204, "saved"
 
 
+_ID = re.compile(r"[^a-z0-9]")
+
+
+def _id(text) -> str:
+    return _ID.sub("", str(text or "").lower())[:40]
+
+
+def _sets_from_requests(lines: list) -> list:
+    """Our own team, exactly, from the last request in a game saved before sets were kept."""
+    for line in reversed(lines):
+        if not isinstance(line, str) or not line.startswith("|request|"):
+            continue
+        try:
+            request = json.loads(line[len("|request|"):])
+        except ValueError:
+            continue
+        team = (request.get("side") or {}).get("pokemon") or []
+        if not team:
+            continue
+        out = []
+        for mon in team:
+            details = str(mon.get("details") or "")
+            out.append({
+                "species": details.split(",")[0], "moves": mon.get("moves") or [],
+                "item": mon.get("item") or None, "ability": mon.get("baseAbility") or mon.get("ability"),
+                "tera": mon.get("teraType"), "complete": True,
+            })
+        return out
+    return []
+
+
+def learned_sets() -> dict:
+    """
+    Every set seen in your saved games, grouped by species, with how often.
+
+    The panel adds the ones the published set data doesn't cover as an extra
+    set it can be, so a moveset or item you've already run into counts next time.
+    """
+    species: dict[str, dict] = {}
+    games = 0
+    for game in sorted(games_dir().glob("*/*.json")):
+        try:
+            record = json.loads(game.read_text())
+        except (OSError, ValueError):
+            continue
+        sets = record.get("sets")
+        if isinstance(sets, dict):
+            entries = [x for side in ("ours", "theirs") for x in (sets.get(side) or []) if isinstance(x, dict)]
+        else:
+            entries = _sets_from_requests(record.get("lines") or [])
+        if not entries:
+            continue
+        games += 1
+        for entry in entries:
+            name = _id(entry.get("species"))
+            moves = sorted({_id(m) for m in (entry.get("moves") or [])[:8] if _id(m)})
+            if not name or not (moves or entry.get("item") or entry.get("ability")):
+                continue
+            seen = {
+                "moves": moves, "item": _id(entry.get("item")) or None,
+                "ability": _id(entry.get("ability")) or None,
+                "tera": _id(entry.get("tera")) or None, "complete": bool(entry.get("complete")),
+            }
+            key = json.dumps(seen, sort_keys=True)
+            bucket = species.setdefault(name, {})
+            if key in bucket:
+                bucket[key]["n"] += 1
+            else:
+                bucket[key] = {**seen, "n": 1}
+    return {"games": games, "species": {k: list(v.values()) for k, v in species.items()}}
+
+
 def games_page() -> bytes:
     """A plain list of saved games, newest first, for opening on the phone."""
     rows = []
@@ -247,7 +319,9 @@ DROP_FROM_BROWSER = {
 #
 # It listens, and can say one thing: a plain chat line in a battle room, when
 # you tap the panel's gg button. Commands (anything starting with / or !) are
-# refused, so it can never choose a move, forfeit, or do anything else for you.
+# refused, so it can never forfeit or do anything else on its own. (Tapping a
+# recommendation clicks the client's own button in the page; that doesn't go
+# through here.)
 HOOK = """<script>
 (function () {
   if (window.__assistFeed) return;
@@ -592,6 +666,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if rest == "":
             body, kind = games_page(), "text/html; charset=utf-8"
+        elif rest == "learned.json":
+            body, kind = json.dumps(learned_sets()).encode(), "application/json"
         else:
             parts = rest.split("/")
             if len(parts) != 2 or not GAME_DAY.fullmatch(parts[0]) or not GAME_ROOM.fullmatch(parts[1].removesuffix(".json")):

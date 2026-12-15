@@ -132,3 +132,28 @@ def test_notes_are_pushed_to_the_notes_repo(server, tmp_path, monkeypatch):
     shown = subprocess.run(["git", "--git-dir", str(remote), "show", "main:feedback.jsonl"],
                            capture_output=True, text=True, check=True).stdout
     assert [json.loads(l)["text"] for l in shown.splitlines()] == ["first note", "second note"]
+
+
+def test_sets_from_past_games_are_served_for_learning(server):
+    base, _ = server
+    # A new game with its sets kept.
+    newer = {**GAME, "room": "battle-gen9randombattle-43", "sets": {
+        "ours": [{"species": "dodrio", "moves": ["bravebird", "doubleedge", "drillrun", "knockoff"],
+                  "item": "choiceband", "ability": "earlybird", "tera": "flying", "complete": True}],
+        "theirs": [{"species": "ambipom", "moves": ["fakeout", "tripleaxel"], "item": "lifeorb",
+                    "ability": None, "tera": None, "complete": False}]}}
+    # An older game from before sets were kept: our team comes from its last request.
+    request = {"side": {"pokemon": [{"details": "Blissey, L88, F", "moves": ["softboiled", "seismictoss"],
+                                     "item": "heavydutyboots", "baseAbility": "naturalcure", "teraType": "Fairy"}]}}
+    older = {**GAME, "lines": ["|turn|1", "|request|" + json.dumps(request)]}
+    assert post(base, newer) == 204
+    assert post(base, older) == 204
+    assert post(base, {**newer, "room": "battle-gen9randombattle-44"}) == 204
+    with urllib.request.urlopen(f"{base}/_assist/games/learned.json", timeout=10) as r:
+        learned = json.loads(r.read())
+    assert learned["games"] == 3
+    ambipom = learned["species"]["ambipom"]
+    assert ambipom == [{"moves": ["fakeout", "tripleaxel"], "item": "lifeorb", "ability": None,
+                        "tera": None, "complete": False, "n": 2}]
+    assert learned["species"]["dodrio"][0]["complete"] is True
+    assert learned["species"]["blissey"][0]["item"] == "heavydutyboots"

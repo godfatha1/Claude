@@ -88,7 +88,13 @@ function sampleSet(dex, mon, random, { teraNow = false } = {}) {
   if (mon.itemKnownGone) item = '';
   else if (mon.item) item = toId(mon.item);
   else if (mon.hasScarf) item = 'choicescarf';
-  else if (role?.i?.length) item = toId(pickWeighted(role.i, role.if, random));
+  else if (role?.i?.length) {
+    // Items its damage has ruled out are skipped, unless that leaves nothing.
+    const keep = role.i.map((i) => !mon.ruledOutItems?.has(i));
+    const ids = keep.some(Boolean) ? role.i.filter((_, k) => keep[k]) : role.i;
+    const ws = role.if && keep.some(Boolean) ? role.if.filter((_, k) => keep[k]) : role.if;
+    item = toId(pickWeighted(ids, ws, random));
+  }
   else item = toId(pick(mon.data.I?.length ? mon.data.I : [''], random) ?? '');
 
   const ability = mon.ability
@@ -356,7 +362,11 @@ export function readOpponent(battle) {
     itemSeen: Boolean(mon.item) && !mon.confirmed.item,
     scarfProven: mon.scarfProven,
     possibleItems: mon.item ? [toId(mon.item)]
-      : [...itemPool].sort((a, b) => (itemOdds.get(b) ?? 0) - (itemOdds.get(a) ?? 0)),
+      : [...itemPool].filter((i) => !mon.ruledOutItems?.has(i))
+        .sort((a, b) => (itemOdds.get(b) ?? 0) - (itemOdds.get(a) ?? 0)),
+    // Struck off by the damage it did or took, and why.
+    ruledOutItems: [...(mon.ruledOutItems?.keys() ?? [])],
+    ruledOutWhy: Object.fromEntries(mon.ruledOutItems ?? []),
     ability: mon.ability,
     abilityConfirmed: mon.confirmed.ability,
     abilitySeen: Boolean(mon.ability) && !mon.confirmed.ability,

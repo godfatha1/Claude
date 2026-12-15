@@ -267,7 +267,8 @@ for (let i = 0; i < 20 && !rowMatch?.ok; i++) {
   rowMatch = await page.evaluate(() => {
     const them = window.__assist?.battle?.them?.active;
     if (!them || them.fainted) return { ok: false, why: 'no live opponent' };
-    const want = [...them.moveOdds().keys()].sort();
+    // Moves it can't have (under half a percent) are left out on purpose.
+    const want = [...them.moveOdds()].filter(([id, p]) => p >= 0.005 || them.revealedMoves.has(id)).map(([id]) => id).sort();
     const chips = [...document.querySelectorAll('#assist-moves .mv')];
     const got = chips.map((b) => b.dataset.id).sort();
     const withDamage = chips.filter((b) => b.querySelector('.md')).length;
@@ -287,6 +288,79 @@ const deep = await page.evaluate(() => ({
 check('deep is on from the start', deep.pressed === 'deep' && /^6 sets/.test(deep.cost), JSON.stringify(deep));
 
 await page.screenshot({ path: 'tests/js/panel-moves.png', fullPage: false });
+
+// 6b. Tapping a recommendation clicks the client's own button for it. The
+// stand-in has no battle buttons, so put the old client's in, wired to note clicks.
+// Wait for advice that fits the request on screen.
+await page.waitForFunction(() => {
+  const b = document.getElementById('assist-play');
+  const req = window.__assist?.battle?.us?.lastRequest;
+  if (!b || b.hidden || !req || req.wait) return false;
+  const c = b.dataset.choice ?? '';
+  return /^switch /.test(c) || (req.active?.[0]?.moves ?? []).some((m) => m.id === c.replace(/-tera$/, ''));
+}, null, { timeout: 60000 }).catch(() => {});
+const tapped = await page.evaluate(async () => {
+  const a = window.__assist;
+  const req = a.battle.us.lastRequest;
+  const moves = req?.active?.[0]?.moves ?? [];
+  const box = document.createElement('div');
+  box.innerHTML = moves.map((m, i) => `<button name="chooseMove" value="${i + 1}">${m.move}</button>`).join('')
+    + (req.side.pokemon.map((p, i) => `<button name="chooseSwitch" value="${i}">${p.ident}</button>`).join(''))
+    + '<input type="checkbox" name="terastallize">';
+  document.body.appendChild(box);
+  window.__clicked = [];
+  box.addEventListener('click', (e) => { if (e.target.name) window.__clicked.push(`${e.target.name}:${e.target.value}:${box.querySelector('input').checked}`); });
+  const choice = document.getElementById('assist-play').dataset.choice;
+  const want = moves.findIndex((m) => m.id === choice.replace(/-tera$/, ''));
+  document.getElementById('assist-play').click();
+  await new Promise((r) => setTimeout(r, 300));
+  // The team order changes after a switch, so go by the request as it is now.
+  const now = a.battle.us.lastRequest;
+  const sw = now.side.pokemon.findIndex((p, i) => i > 0 && !/fnt/.test(p.condition));
+  const swName = sw > 0 ? now.side.pokemon[sw].details.split(',')[0] : null;
+  if (swName) a.play(`switch ${swName}`);
+  const out = { choice, want, clicked: window.__clicked, sw, conf: document.getElementById('assist-conf').textContent };
+  box.remove();
+  return out;
+});
+const isSwitch = /^switch /.test(tapped.choice);
+const wantMove = `chooseMove:${tapped.want + 1}:${/-tera$/.test(tapped.choice)}`;
+check('tapping play clicks that choice in the client (Tera box set to match)',
+  isSwitch ? /^chooseSwitch:\d+:false$/.test(tapped.clicked[0] ?? '') : tapped.want >= 0 && tapped.clicked[0] === wantMove,
+  JSON.stringify(tapped));
+check('a switch clicks that Pokémon', tapped.sw < 0 || tapped.clicked.includes(`chooseSwitch:${tapped.sw}:${/-tera$/.test(tapped.choice)}`), JSON.stringify(tapped));
+
+// 6c. A second game at the same time. The client says which room is on
+// screen; the panel follows it, and the first game keeps its own state.
+const multi = await page.evaluate(async (realRoom) => {
+  const a = window.__assist;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.app = { curRoom: { id: realRoom } };
+  const turnBefore = a.battle.turn;
+  const other = 'battle-gen9randombattle-999999';
+  window.__assistFeed.listener(`>${other}\n|init|battle\n|player|p1|Someone|1|\n|player|p2|Else|2|`
+    + '\n|teamsize|p1|6\n|teamsize|p2|6\n|gen|9\n|start'
+    + '\n|switch|p1a: Dodrio|Dodrio, L85, M|100/100\n|switch|p2a: Blissey|Blissey, L88, F|100/100\n|turn|1');
+  await wait(100);
+  const dbg = { realRoom, room1: a.room, turnBefore, turn1: a.battle.turn, rooms: [...a.games.keys()] };
+  const stayed = a.room === realRoom && a.battle.turn >= turnBefore;
+  window.app.curRoom.id = other;
+  await wait(900);
+  const followed = a.room === other && a.battle.turn === 1;
+  Object.assign(dbg, { room2: a.room, them2: a.battle.them?.active?.speciesName, slot: a.battle.ourSlot });
+  window.app.curRoom.id = realRoom;
+  await wait(900);
+  const back = a.room === realRoom && a.battle.turn >= turnBefore && a.games.size === 2;
+  window.__assistFeed.listener(`>${other}\n|deinit`);
+  await wait(100);
+  const closed = a.games.size === 1 && a.room === realRoom;
+  delete window.app;
+  return { stayed, followed, back, closed, dbg };
+}, foeRoom);
+check('a second game starting does not take over the one on screen', multi.stayed, JSON.stringify(multi));
+check('switching rooms in the client switches the panel', multi.followed, JSON.stringify(multi));
+check('switching back finds the first game as it was', multi.back, JSON.stringify(multi));
+check('closing a room drops its game', multi.closed, JSON.stringify(multi));
 
 // 7. At the end, a gg button that says gg in the battle room.
 await page.evaluate(() => {

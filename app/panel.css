@@ -355,3 +355,38 @@ body { padding-bottom: 58px !important; }
 .assist-moves .lb { display: none; }
 .assist-report { width: 24px; height: 24px; font-size: 14px; line-height: 24px; top: -30px; }
 .assist-note[hidden] { display: none; } /* the box only opens from the red button */
+
+/* ------------------- 0.8.4: fix notes -------------------------------------- */
+/* The bar with a play button beside it. */
+.assist-barrow { display: flex; align-items: stretch; flex: none; }
+.assist-barrow .assist-bar { flex: 1; min-width: 0; }
+.assist-play {
+  all: unset; flex: none; cursor: pointer; width: 40px; text-align: center;
+  font-size: 15px; color: #fff; background: #0ca30c; -webkit-tap-highlight-color: transparent;
+}
+.assist-play[hidden] { display: none; }
+.assist-play:focus-visible { outline: 2px solid #2a5fd6; outline-offset: -3px; }
+
+/* Who moves first. */
+.assist-spd, .assist-opts .spd {
+  font: 700 10px/1 'IBM Plex Mono', ui-monospace, monospace; font-style: normal;
+  padding: 2px 4px; border-radius: 4px; white-space: nowrap;
+}
+.assist-spd:empty { display: none; }
+.assist-spd.first, .assist-opts .spd.first { color: #fff; background: #0ca30c; }
+.assist-spd.second, .assist-opts .spd.second { color: #fff; background: #d03b3b; }
+.assist-spd.tie, .assist-opts .spd.tie { color: #111620; background: #fab219; }
+
+/* Options you can tap to play. */
+.assist-opts > li[data-choice] { cursor: pointer; }
+.assist-opts > li[data-choice]:active { background: rgba(42, 95, 214, .08); }
+
+/* Their moves: seen ones in their own colour, certain ones outlined green. */
+.assist-moves .mv.sure { border-color: #2a5fd6; border-left-color: var(--t); box-shadow: inset 0 0 0 1px #2a5fd6; }
+.assist-moves .mv.sure .mn::before { content: '✓ '; color: #2a5fd6; }
+@media (prefers-color-scheme: dark) {
+  .assist-moves .mv.sure { border-color: #5b8ef5; box-shadow: inset 0 0 0 1px #5b8ef5; }
+  .assist-moves .mv.sure .mn::before { color: #5b8ef5; }
+}
+.assist-moves .mv.certain { border: 1px solid #7fd17f; border-left: 3px solid var(--t); box-shadow: 0 0 0 1px #7fd17f; }
+.assist-moves .mv.next { box-shadow: 0 0 0 2px #d0730b; }
