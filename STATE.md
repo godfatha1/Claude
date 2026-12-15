@@ -3,7 +3,7 @@
 Kept current so work can resume after a context reset without re-deriving
 anything. If you're picking this up cold, read this file then `docs/research.md`.
 
-**Version:** 0.8.2
+**Version:** 0.8.3
 **Branch:** `claude/pokemon-showdown-assistant-3xna06`
 **Last updated:** 2026-10-30
 **Dashboard:** https://claude.ai/artifact/8pWEDEB4TewZaaZkbYvaAz
@@ -316,8 +316,12 @@ game is in the saved games under the same room.
 Notes are appended to `~/.local/share/randbats/feedback.jsonl` (outside the
 checkout). Listed at `/_assist/feedback`, raw at `/_assist/feedback.jsonl`.
 
-**At the laptop:** pull that file (and the games folder) off the phone, go
-through the notes one by one, fix them in a batch, then clear the file.
+**Notes reach Claude (0.8.3):** with `~/.config/randbats/notes-sync.json`
+(`remote`, `branch`, `ssh_key`), the server commits `feedback.jsonl` to a
+git repo after every note and pushes it (retrying on the next note and at
+start). The remote is the private repo `godfatha1/randbats-notes`, written by
+a deploy key on the phone. Claude reads it with add_repo + git pull. Before
+this, notes sat on the phone and never reached anyone who could fix them.
 
 ## Is the advice any good? (checked 2026-11-24)
 

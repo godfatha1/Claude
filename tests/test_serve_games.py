@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -111,3 +112,23 @@ def test_a_fix_note_is_kept_with_the_game_state(server, tmp_path, monkeypatch):
     empty = urllib.request.Request(f"{base}/_assist/feedback", data=b'{"text": "  "}', method="POST")
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(empty, timeout=10)
+
+
+def test_notes_are_pushed_to_the_notes_repo(server, tmp_path, monkeypatch):
+    import subprocess
+    base, _ = server
+    remote = tmp_path / "notes.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    conf = tmp_path / "notes-sync.json"
+    conf.write_text(json.dumps({"remote": str(remote), "branch": "main"}))
+    monkeypatch.setenv("RANDBATS_NOTES_SYNC", str(conf))
+    monkeypatch.setenv("RANDBATS_NOTES_REPO", str(tmp_path / "notes-repo"))
+    monkeypatch.setenv("RANDBATS_FEEDBACK", str(tmp_path / "feedback.jsonl"))
+    for text in ["first note", "second note"]:
+        req = urllib.request.Request(f"{base}/_assist/feedback", data=json.dumps({"text": text}).encode(), method="POST")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.status == 204
+        time.sleep(1.5)
+    shown = subprocess.run(["git", "--git-dir", str(remote), "show", "main:feedback.jsonl"],
+                           capture_output=True, text=True, check=True).stdout
+    assert [json.loads(l)["text"] for l in shown.splitlines()] == ["first note", "second note"]

@@ -88,7 +88,65 @@ def save_feedback(raw: bytes) -> tuple[int, str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(note, ensure_ascii=False) + "\n")
+    threading.Thread(target=sync_notes, daemon=True).start()
     return 204, "saved"
+
+
+# Notes are only useful if they reach whoever fixes them. When
+# ~/.config/randbats/notes-sync.json exists, every new note is committed to a
+# git repository and pushed:
+#   {"remote": "git@github.com:<you>/randbats-notes.git", "branch": "main",
+#    "ssh_key": "~/.ssh/randbats_notes"}
+# The remote should be private (notes carry player names and battle logs);
+# the key is a deploy key with write access to that one repository.
+_notes_lock = threading.Lock()
+
+
+def notes_sync_conf() -> dict | None:
+    path = Path(os.environ.get("RANDBATS_NOTES_SYNC") or Path.home() / ".config/randbats/notes-sync.json")
+    try:
+        conf = json.loads(path.read_text())
+        return conf if conf.get("remote") else None
+    except (OSError, ValueError):
+        return None
+
+
+def sync_notes() -> bool:
+    """Push the notes file to the configured repo. Safe to call any time; retries on the next note."""
+    conf = notes_sync_conf()
+    source = feedback_file()
+    if not conf or not source.is_file():
+        return False
+    repo = Path(os.environ.get("RANDBATS_NOTES_REPO") or Path.home() / ".local/share/randbats/notes-repo")
+    branch = conf.get("branch", "main")
+    env = dict(os.environ)
+    if conf.get("ssh_key"):
+        key = os.path.expanduser(conf["ssh_key"])
+        env["GIT_SSH_COMMAND"] = f"ssh -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    def git(*args, check=True):
+        return subprocess.run(["git", "-C", str(repo), *args], check=check, timeout=60,
+                              capture_output=True, text=True, env=env)
+    with _notes_lock:
+        try:
+            if not (repo / ".git").is_dir():
+                repo.mkdir(parents=True, exist_ok=True)
+                git("init", "-q", "-b", branch)
+                git("remote", "add", "origin", conf["remote"])
+                git("config", "user.name", "randbats phone")
+                git("config", "user.email", "phone@randbats.local")
+                git("fetch", "-q", "origin", branch, check=False)
+                if git("rev-parse", "-q", "--verify", f"origin/{branch}", check=False).returncode == 0:
+                    git("reset", "-q", "--hard", f"origin/{branch}")
+            (repo / "feedback.jsonl").write_bytes(source.read_bytes())
+            git("add", "feedback.jsonl")
+            if git("diff", "--cached", "--quiet", check=False).returncode != 0:
+                count = sum(1 for line in source.read_text(encoding="utf-8").splitlines() if line.strip())
+                git("commit", "-q", "-m", f"fix notes: {count}")
+            git("push", "-q", "origin", f"HEAD:{branch}")
+            return True
+        except (subprocess.SubprocessError, OSError) as err:
+            sys.stderr.write(f"note sync failed, will retry with the next note: {err}\n")
+            return False
 
 
 def feedback_page() -> bytes:
@@ -601,6 +659,9 @@ def main() -> int:
         print(f"  keeping itself current with {branch} (every {CHECK_EVERY // 60} min and on open)")
         keep_updated(branch)
     print(f"  saving games to {games_dir()}")
+    if notes_sync_conf():
+        print("  pushing fix notes to " + notes_sync_conf()["remote"])
+        threading.Thread(target=sync_notes, daemon=True).start()  # anything not pushed yet
     try:
         server.serve_forever()
     except KeyboardInterrupt:
