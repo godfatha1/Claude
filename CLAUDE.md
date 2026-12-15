@@ -29,4 +29,9 @@ Read `STATE.md` before doing anything — it has every decision already made.
 - **Right now it can't.** The phone runs the desktop session's own patches
   merged on top of 0.7.1, started with `--no-update` so the pull doesn't wipe
   them. Until those patches are folded into this branch, every push needs the
-  desktop session to `git fetch` and `git merge` it on the phone. Say so.
+  desktop session to `git fetch` and `git merge` it on the phone.
+- **So after every push, message the desktop GameBible session yourself**
+  (send_message; find it with list_sessions, title "GameBible", running on
+  the user's computer): branch, commit, VERSION, what changed, and whether
+  serve.py changed (then it must restart the server). The user should never
+  have to ask for this.
